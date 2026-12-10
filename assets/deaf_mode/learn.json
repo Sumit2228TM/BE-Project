@@ -1,0 +1,136 @@
+{
+ "courses": [
+  {
+   "id": "sign",
+   "title": "Sign Language Basics",
+   "lessons": 12,
+   "progress": 0.75,
+   "icon": "🤟",
+   "summary": "Learn the manual alphabet, greetings and everyday signs. Watch the hand shape, movement and facial expression together — all three carry meaning.",
+   "quiz": [
+    {
+     "q": "Which parts of a sign carry meaning?",
+     "options": [
+      "Only the hand shape",
+      "Hand shape, movement and facial expression",
+      "Only lip movement"
+     ],
+     "answer": 1
+    },
+    {
+     "q": "What is fingerspelling used for?",
+     "options": [
+      "Names and words without a sign",
+      "Showing emotions",
+      "Counting only"
+     ],
+     "answer": 0
+    }
+   ]
+  },
+  {
+   "id": "read",
+   "title": "Reading & Comprehension",
+   "lessons": 8,
+   "progress": 0.45,
+   "icon": "📖",
+   "summary": "Build reading speed and understanding. Skim for the main idea first, then read again for details and new words.",
+   "quiz": [
+    {
+     "q": "What should you look for when you first skim a text?",
+     "options": [
+      "Every small detail",
+      "The main idea",
+      "Spelling mistakes"
+     ],
+     "answer": 1
+    },
+    {
+     "q": "A good way to learn a new word is to…",
+     "options": [
+      "Ignore it",
+      "Guess from context, then check its meaning",
+      "Skip the whole sentence"
+     ],
+     "answer": 1
+    }
+   ]
+  },
+  {
+   "id": "visual",
+   "title": "Visual Communication",
+   "lessons": 15,
+   "progress": 0.6,
+   "icon": "👀",
+   "summary": "Communicate clearly with gestures, pictures, writing and eye contact. Keep good lighting and face the person you are talking with.",
+   "quiz": [
+    {
+     "q": "Why is good lighting important?",
+     "options": [
+      "It keeps the room warm",
+      "It makes faces and hands easy to see",
+      "It is not important"
+     ],
+     "answer": 1
+    },
+    {
+     "q": "Which helps visual communication most?",
+     "options": [
+      "Facing the other person",
+      "Covering your mouth",
+      "Talking from another room"
+     ],
+     "answer": 0
+    }
+   ]
+  },
+  {
+   "id": "tech",
+   "title": "Technology Skills",
+   "lessons": 10,
+   "progress": 0.3,
+   "icon": "💻",
+   "summary": "Use captions, vibration and flash alerts, video calls and messaging apps to stay connected and safe.",
+   "quiz": [
+    {
+     "q": "Which phone setting helps you notice calls?",
+     "options": [
+      "Flash or vibration alerts",
+      "Louder ringtone only",
+      "Airplane mode"
+     ],
+     "answer": 0
+    },
+    {
+     "q": "What do live captions do?",
+     "options": [
+      "Turn speech into text on screen",
+      "Play music",
+      "Block calls"
+     ],
+     "answer": 0
+    }
+   ]
+  }
+ ],
+ "videos": [
+  {
+   "title": "Introduction to ASL",
+   "duration": "12:30",
+   "thumbnail": "🎬",
+   "captions": true
+  },
+  {
+   "title": "Daily Conversations",
+   "duration": "15:45",
+   "thumbnail": "💬",
+   "captions": true
+  },
+  {
+   "title": "Numbers and Time",
+   "duration": "10:20",
+   "thumbnail": "🔢",
+   "captions": true
+  }
+ ]
+}
