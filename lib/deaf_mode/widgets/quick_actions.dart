@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
+import '../../connect/connect_screen.dart';
+import '../../connect/connect_service.dart';
 import '../screens/profile_screen.dart';
 import 'deaf_routes.dart';
 import 'deaf_theme.dart';
@@ -74,6 +76,19 @@ class QuickActions extends StatelessWidget {
                   label: 'Profile',
                   onTap: () =>
                       pushDeafPage<void>(context, const ProfileScreen()),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _Q(
+                  icon: '🔗',
+                  label: 'Connect',
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          const ConnectScreen(initialMode: ConnectMode.deaf),
+                    ),
+                  ),
                 ),
               ),
             ],

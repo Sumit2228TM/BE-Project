@@ -9,11 +9,20 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../connect/connect_service.dart';
 import '../eye_tracking/gaze_engine.dart';
 import '../services/facemesh.dart';
 import '../services/tts_service.dart';
 
-enum _EyePage { calibration, dashboard, communicate, learn, games, smart }
+enum _EyePage {
+  calibration,
+  dashboard,
+  communicate,
+  learn,
+  games,
+  smart,
+  connect,
+}
 
 enum _CalibPhase { intro, running, done }
 
@@ -31,12 +40,16 @@ class _GazeTarget {
 /// EyeUnlock: control the app with the eyes.
 ///
 /// * Look at a button: it is highlighted and a ring fills around the pointer;
-///   keep looking for about a second to select it.
+///   keep looking for about two seconds to select it.
 /// * Or close both eyes for about half a second to select it straight away.
-/// * Blink twice quickly to go back, three times for SOS.
+/// * Blink twice quickly to go back (from the dashboard: leave EyeUnlock),
+///   three times for SOS.
 /// Ordinary blinking never selects anything.
 class EyeUnlockScreen extends StatefulWidget {
-  const EyeUnlockScreen({super.key});
+  const EyeUnlockScreen({super.key, this.openConnect = false});
+
+  /// Open the Connect page as soon as tracking is ready (after calibration).
+  final bool openConnect;
 
   @override
   State<EyeUnlockScreen> createState() => _EyeUnlockScreenState();
@@ -51,8 +64,9 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
   static const _focus = Color(0xFFFFD54F);
   static const _prefsModel = 'eyeunlock_gaze_model_v1';
 
-  /// How long to keep looking at a button to select it.
-  static const double _dwellMs = 1100;
+  /// How long to keep looking at a button to select it. Two seconds, so a
+  /// passing glance never triggers anything.
+  static const double _dwellMs = 2000;
 
   static const List<String> _quickPhrases = [
     'I need water',
@@ -146,10 +160,20 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
   Timer? _reactionTimer;
   bool _showDetails = false;
 
+  // ---- connect (cross-mode chat) ----
+  late final ConnectService _connect;
+  StreamSubscription<ConnectMessage>? _connectSub;
+  bool _pendingConnect = false;
+  bool _composeForConnect = false;
+
   @override
   void initState() {
     super.initState();
     _tts = context.read<TtsService>();
+    _connect = context.read<ConnectService>();
+    _pendingConnect = widget.openConnect;
+    _connectSub = _connect.incoming.listen(_onConnectIncoming);
+    _connect.addListener(_onConnectChanged);
     _pulse = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
@@ -165,6 +189,8 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
 
   @override
   void dispose() {
+    _connectSub?.cancel();
+    _connect.removeListener(_onConnectChanged);
     _reactionTimer?.cancel();
     _ticker?.cancel();
     _sosTimer?.cancel();
@@ -477,12 +503,14 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
       case EyeGesture.back:
         if (_sosCountdown != null) {
           _cancelSos();
+        } else if (_page == _EyePage.communicate && _composeForConnect) {
+          _goTo(_EyePage.connect);
         } else if (_page == _EyePage.dashboard ||
             _page == _EyePage.calibration) {
-          _showHint(
-            'You are on the main screen. Look at the arrow at the top-left to exit.',
-          );
+          _showHint('Double blink: going back.');
+          _exit();
         } else {
+          _showHint('Double blink: back to the dashboard.');
           _goTo(_EyePage.dashboard);
         }
       case EyeGesture.emergency:
@@ -495,6 +523,11 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
   // ===========================================================================
 
   void _goTo(_EyePage page) {
+    if (page == _EyePage.dashboard && _pendingConnect) {
+      _pendingConnect = false;
+      page = _EyePage.connect;
+    }
+    if (page != _EyePage.communicate) _composeForConnect = false;
     setState(() {
       _page = page;
       _focusIndex = null;
@@ -548,6 +581,87 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
     }
     await _tts.speak(content);
     if (clearAfterSpeak && mounted) setState(() => _typedText = '');
+  }
+
+  // ===========================================================================
+  // Connect (talk with a Vocal or Deaf mode user on another device)
+  // ===========================================================================
+
+  /// Messages from the other person are read aloud; outside the Connect page
+  /// they also pop up as a hint.
+  void _onConnectIncoming(ConnectMessage m) {
+    if (!mounted || _connect.myMode != ConnectMode.eye) return;
+    final line = m.system ? m.text : '${m.name} says: ${m.text}';
+    unawaited(_tts.speak(line, interrupt: false));
+    if (_page != _EyePage.connect) _showHint(line);
+    setState(() {});
+  }
+
+  void _onConnectChanged() {
+    if (mounted && _page == _EyePage.connect) setState(() {});
+  }
+
+  Future<String> _connectName() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString('connect_name');
+      if (saved != null && saved.trim().isNotEmpty) return saved.trim();
+    } catch (_) {}
+    return 'Eye user';
+  }
+
+  Future<void> _connectCreate() async {
+    final ok = await _connect.createAndJoin(
+      name: await _connectName(),
+      mode: ConnectMode.eye,
+    );
+    if (!mounted) return;
+    setState(() {});
+    final code = _connect.roomCode ?? '';
+    unawaited(
+      _tts.speak(
+        ok
+            ? 'Room created. The code is ${code.split('').join(' ')}.'
+            : (_connect.error ?? 'The room could not be created.'),
+      ),
+    );
+  }
+
+  Future<void> _connectSend(String text) async {
+    final ok = await _connect.send(text);
+    if (!mounted) return;
+    _showHint(ok ? 'Sent: $text' : (_connect.error ?? 'Message not sent.'));
+    setState(() {});
+  }
+
+  Future<void> _sendTypedToConnect() async {
+    final text = _typedText.trim();
+    if (text.isEmpty) {
+      _showHint('Type something first.');
+      return;
+    }
+    await _connectSend(text);
+    if (!mounted) return;
+    setState(() => _typedText = '');
+    _goTo(_EyePage.connect);
+  }
+
+  void _readLastAloud() {
+    final last = _connect.messages
+        .where((m) => !m.system && m.memberId != _connect.memberId)
+        .lastOrNull;
+    unawaited(
+      _tts.speak(
+        last == null
+            ? 'No messages from the others yet.'
+            : '${last.name} said: ${last.text}',
+      ),
+    );
+  }
+
+  Future<void> _connectLeave() async {
+    await _connect.leave();
+    if (mounted) setState(() {});
   }
 
   void _type(String s) => setState(() => _typedText += s);
@@ -821,6 +935,7 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
                       _EyePage.learn => _buildLearn(),
                       _EyePage.games => _buildGames(),
                       _EyePage.smart => _buildSmartControl(),
+                      _EyePage.connect => _buildConnect(),
                     },
             ),
           ),
@@ -923,7 +1038,7 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
               if (_showDetails) ...[
                 const SizedBox(height: 6),
                 const Text(
-                  'Look at a button for about a second to select it, or close both eyes '
+                  'Look at a button for about two seconds to select it, or close both eyes '
                   'for half a second. Blink twice quickly = back. Blink three times = SOS. '
                   'Normal blinking is ignored.',
                   textAlign: TextAlign.center,
@@ -1325,7 +1440,7 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
             builder: (context, constraints) {
               const gap = 14.0;
               final w = (constraints.maxWidth - gap) / 2;
-              final h = (constraints.maxHeight - gap) / 2;
+              final h = (constraints.maxHeight - gap * 2) / 2.6;
               Widget card(
                 IconData icon,
                 String label,
@@ -1378,6 +1493,22 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
                       ),
                     ],
                   ),
+                  const SizedBox(height: gap),
+                  SizedBox(
+                    width: constraints.maxWidth,
+                    height: h * 0.6,
+                    child: _target(
+                      label: 'Connect',
+                      onActivate: () => _goTo(_EyePage.connect),
+                      radius: 20,
+                      child: _dashboardCard(
+                        Icons.connect_without_contact_rounded,
+                        'Connect · talk to Vocal & Deaf users',
+                        const Color(0xFF69F0AE),
+                        () => _goTo(_EyePage.connect),
+                      ),
+                    ),
+                  ),
                 ],
               );
             },
@@ -1389,9 +1520,16 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
 
   Widget _buildCommunicate() {
     const rows = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+    final compose = _composeForConnect;
+    void submit() => compose
+        ? unawaited(_sendTypedToConnect())
+        : unawaited(_speakText(_typedText, clearAfterSpeak: true));
     return Column(
       children: [
-        _sectionHeader('Communicate'),
+        _sectionHeader(
+          compose ? 'Type your message' : 'Communicate',
+          onBack: compose ? () => _goTo(_EyePage.connect) : null,
+        ),
         const SizedBox(height: 10),
         Row(
           children: [
@@ -1423,19 +1561,24 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
               height: 84,
               width: 112,
               child: _target(
-                label: 'Speak',
-                onActivate: () =>
-                    unawaited(_speakText(_typedText, clearAfterSpeak: true)),
+                label: compose ? 'Send' : 'Speak',
+                onActivate: submit,
                 child: ValueListenableBuilder<bool>(
                   valueListenable: _tts.speaking,
                   builder: (context, speaking, _) => _largeButton(
-                    label: speaking ? 'Speaking…' : 'Speak',
-                    color: speaking ? const Color(0xFF26A69A) : _accent,
+                    label: compose
+                        ? 'Send'
+                        : speaking
+                        ? 'Speaking…'
+                        : 'Speak',
+                    color: compose
+                        ? const Color(0xFF69F0AE)
+                        : speaking
+                        ? const Color(0xFF26A69A)
+                        : _accent,
                     textColor: Colors.black,
                     height: 76,
-                    onTap: () => unawaited(
-                      _speakText(_typedText, clearAfterSpeak: true),
-                    ),
+                    onTap: submit,
                   ),
                 ),
               ),
@@ -1482,12 +1625,7 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
                       children: [
                         key('Space', () => _type(' '), flex: 2),
                         key('Back', _backspace),
-                        key(
-                          'Enter',
-                          () => unawaited(
-                            _speakText(_typedText, clearAfterSpeak: true),
-                          ),
-                        ),
+                        key('Enter', submit),
                       ],
                     ),
                   ),
@@ -1538,6 +1676,192 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
         _bottomNav(),
       ],
     );
+  }
+
+  Widget _buildConnect() {
+    final c = _connect;
+    final panel = BoxDecoration(
+      color: _panel,
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: _border),
+    );
+    if (!c.inRoom) {
+      return Column(
+        children: [
+          _sectionHeader('Connect'),
+          const SizedBox(height: 16),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(18),
+            decoration: panel,
+            child: Text(
+              c.error ??
+                  'Talk with someone on another device who uses Vocal mode '
+                      '(speech) or Deaf mode (text). Look at "Create room" to get '
+                      'a code, then give the code or link to the other person.',
+              style: const TextStyle(color: Colors.white, fontSize: 20, height: 1.4),
+            ),
+          ),
+          const Spacer(),
+          _target(
+            label: 'Create room',
+            onActivate: () => unawaited(_connectCreate()),
+            child: _largeButton(
+              label: c.status == ConnectStatus.joining
+                  ? 'Creating…'
+                  : 'Create room',
+              color: const Color(0xFF69F0AE),
+              textColor: Colors.black,
+              height: 110,
+              fontSize: 26,
+              onTap: () => unawaited(_connectCreate()),
+            ),
+          ),
+          const Spacer(),
+        ],
+      );
+    }
+    final others = c.others;
+    final recent = c.messages.length > 6
+        ? c.messages.sublist(c.messages.length - 6)
+        : c.messages;
+    final link = c.lanShareLinks.isNotEmpty ? c.lanShareLinks.first : c.shareLink;
+    return Column(
+      children: [
+        _sectionHeader('Connect · Room ${c.roomCode}'),
+        const SizedBox(height: 8),
+        Text(
+          others.isEmpty
+              ? 'Waiting for someone to join. Code ${c.roomCode}${link == null ? '' : ' · $link'}'
+              : 'With ${others.map((m) => '${m.name} (${m.mode.label})').join(', ')}',
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Colors.white70, fontSize: 15),
+        ),
+        const SizedBox(height: 8),
+        Expanded(
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: panel,
+            child: recent.isEmpty
+                ? const Center(
+                    child: Text(
+                      'Messages appear here and are read aloud.',
+                      style: TextStyle(color: Colors.white38, fontSize: 18),
+                    ),
+                  )
+                : ListView(
+                    reverse: true,
+                    children: [
+                      for (final m in recent.reversed)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Text(
+                            m.system
+                                ? m.text
+                                : m.memberId == c.memberId
+                                ? 'You: ${m.text}'
+                                : '${m.name}: ${m.text}',
+                            style: TextStyle(
+                              color: m.system
+                                  ? Colors.white38
+                                  : m.memberId == c.memberId
+                                  ? const Color(0xFF69F0AE)
+                                  : Colors.white,
+                              fontSize: m.system ? 15 : 22,
+                              fontWeight: m.system
+                                  ? FontWeight.w400
+                                  : FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+        ),
+        const SizedBox(height: 10),
+        for (var r = 0; r < 3; r++)
+          Padding(
+            padding: EdgeInsets.only(top: r == 0 ? 0 : 8),
+            child: Row(
+              children: [
+                for (var col = 0; col < 3; col++)
+                  Expanded(
+                    child: Padding(
+                      padding: EdgeInsets.only(left: col == 0 ? 0 : 8),
+                      child: Builder(
+                        builder: (_) {
+                          final phrase = _quickPhrases[r * 3 + col];
+                          void send() => unawaited(_connectSend(phrase));
+                          return _target(
+                            label: 'Send $phrase',
+                            onActivate: send,
+                            radius: 10,
+                            child: _largeButton(
+                              label: phrase,
+                              color: const Color(0xFF2B3F61),
+                              height: 52,
+                              fontSize: 16,
+                              onTap: send,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(
+              flex: 2,
+              child: _target(
+                label: 'Type a message',
+                onActivate: _openComposer,
+                child: _largeButton(
+                  label: 'Type a message',
+                  color: _accent,
+                  textColor: Colors.black,
+                  onTap: _openComposer,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _target(
+                label: 'Read last aloud',
+                onActivate: _readLastAloud,
+                child: _largeButton(
+                  label: 'Read last',
+                  color: const Color(0xFF2B3F61),
+                  onTap: _readLastAloud,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _target(
+                label: 'Leave room',
+                onActivate: () => unawaited(_connectLeave()),
+                child: _largeButton(
+                  label: 'Leave',
+                  color: const Color(0xFF7F1D1D),
+                  onTap: () => unawaited(_connectLeave()),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  void _openComposer() {
+    setState(() => _typedText = '');
+    _goTo(_EyePage.communicate);
+    setState(() => _composeForConnect = true);
   }
 
   Widget _buildLearn() {
@@ -1888,8 +2212,8 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
     );
   }
 
-  Widget _sectionHeader(String title) {
-    void back() => _goTo(_EyePage.dashboard);
+  Widget _sectionHeader(String title, {VoidCallback? onBack}) {
+    final back = onBack ?? () => _goTo(_EyePage.dashboard);
     return Row(
       children: [
         _target(

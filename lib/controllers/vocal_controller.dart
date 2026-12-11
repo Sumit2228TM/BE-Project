@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../connect/connect_service.dart';
 import '../models/course_model.dart';
 import '../services/command_service.dart';
 import '../services/navigation_service.dart';
@@ -25,6 +26,7 @@ enum VocalSection {
   control,
   community,
   navigation,
+  connect,
 }
 
 class VocalDevice {
@@ -54,12 +56,15 @@ class VocalController extends ChangeNotifier {
     required NavigationService navigationService,
     required NeurobotController neurobotController,
     required VoiceNavigationService voiceNavigation,
+    required ConnectService connectService,
   }) : _voiceService = voiceService,
        _ttsService = ttsService,
        _navigationService = navigationService,
        _neurobotController = neurobotController,
-       _voiceNavigation = voiceNavigation {
+       _voiceNavigation = voiceNavigation,
+       _connect = connectService {
     _voiceService.problem.addListener(_onVoiceProblem);
+    _connectSub = _connect.incoming.listen(_onConnectIncoming);
     unawaited(_loadProgress());
   }
 
@@ -74,6 +79,13 @@ class VocalController extends ChangeNotifier {
   final NavigationService _navigationService;
   final NeurobotController _neurobotController;
   final VoiceNavigationService _voiceNavigation;
+  final ConnectService _connect;
+  StreamSubscription<ConnectMessage>? _connectSub;
+  final List<String> _connectQueue = <String>[];
+  Timer? _connectFlushTimer;
+
+  /// Section to open when Vocal mode starts (set by the Connect lobby).
+  VocalSection? _startSection;
 
   static const _prefsScore = 'vocal_total_score';
   static const _prefsLessons = 'vocal_lesson_progress';
@@ -221,8 +233,10 @@ class VocalController extends ChangeNotifier {
   /// Called when the Vocal Mode dashboard opens. Safe to call repeatedly.
   Future<void> initializeVoiceMode() async {
     final firstTime = !_initialized;
+    final startSection = _startSection;
+    _startSection = null;
     _active = true;
-    _currentSection = VocalSection.home;
+    _currentSection = startSection ?? VocalSection.home;
     if (!_initialized) {
       await _ttsService.initialize();
       final ok = await _voiceService.initialize();
@@ -240,12 +254,22 @@ class VocalController extends ChangeNotifier {
       _initialized = true;
     }
     if (!_active) return;
+    if (startSection != null && startSection != VocalSection.home) {
+      await _announceSectionOptions(startSection);
+      return;
+    }
     await _speakResponse(
       firstTime
           ? 'Voice control is ready. Say Learn, Communicate, Play, Control, or Community. '
                 'Say Hello NeuroBot to chat, or say help to hear all commands.'
           : 'Vocal mode. Say Learn, Communicate, Play, Control, or Community.',
     );
+  }
+
+  /// Makes the next [initializeVoiceMode] open [section] instead of Vocal home
+  /// (used when a Connect room is joined in Vocal mode).
+  void requestStartSection(VocalSection section) {
+    _startSection = section;
   }
 
   /// Called when the user leaves Vocal Mode: stop the mic and any speech so
@@ -259,6 +283,8 @@ class VocalController extends ChangeNotifier {
     _neurobotAwake = false;
     _currentSection = VocalSection.home;
     _guidance = <String>[];
+    _connectQueue.clear();
+    _connectFlushTimer?.cancel();
     unawaited(_voiceService.stopListening());
     unawaited(_ttsService.stop());
   }
@@ -810,6 +836,209 @@ class VocalController extends ChangeNotifier {
   }
 
   // ---------------------------------------------------------------------------
+  // Connect: talk with someone on another device (any mode)
+  // ---------------------------------------------------------------------------
+
+  bool get connectInRoom => _connect.inRoom;
+
+  /// Opens the Connect section (voice command "connect" or the dashboard card).
+  Future<void> openConnect() async {
+    _resetModes();
+    if (_currentSection != VocalSection.connect) {
+      _currentSection = VocalSection.connect;
+      _voiceNavigation.goToSection(VoiceNavigationService.connect);
+    }
+    notifyListeners();
+    await _announceSectionOptions(VocalSection.connect);
+  }
+
+  /// Creates a room from the Connect screen buttons.
+  Future<void> connectCreateRoom() => _connectCreate();
+
+  /// Joins a room from the Connect screen buttons.
+  Future<void> connectJoinRoom(String code) => _connectJoin(code);
+
+  Future<void> connectLeaveRoom() async {
+    await _connect.leave();
+    notifyListeners();
+    await _speakResponse('You left the room. Say create room, or join room followed by a code.');
+  }
+
+  String _spokenCode() => (_connect.roomCode ?? '').split('').join(' ');
+
+  String _connectIntro() {
+    if (!_connect.inRoom) {
+      return 'Connect. Talk with someone on another device, even if they use EyeUnlock or Deaf mode. '
+          'Say create room to get a code, or say join room followed by the four digit code.';
+    }
+    final others = _connect.others;
+    final who = others.isEmpty
+        ? 'Nobody else has joined yet.'
+        : 'In the room: ${others.map((m) => '${m.name}, using ${m.mode.label}').join('; ')}.';
+    return 'Connect, room ${_spokenCode()}. $who Speak your message and I will send it. '
+        'Say read messages to hear the latest, or say leave room.';
+  }
+
+  Future<String> _connectName() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getString('connect_name');
+      if (saved != null && saved.trim().isNotEmpty) return saved.trim();
+    } catch (_) {}
+    return 'Vocal user';
+  }
+
+  Future<void> _connectCreate() async {
+    _statusMessage = 'Creating a room...';
+    notifyListeners();
+    final ok = await _connect.createAndJoin(
+      name: await _connectName(),
+      mode: ConnectMode.vocal,
+    );
+    notifyListeners();
+    await _speakResponse(
+      ok
+          ? 'Room created. The code is ${_spokenCode()}. Give this code, or the link on the screen, '
+                'to the other person. Then just speak your messages.'
+          : (_connect.error ?? 'The room could not be created. Please try again.'),
+    );
+  }
+
+  Future<void> _connectJoin(String code) async {
+    _statusMessage = 'Joining room $code...';
+    notifyListeners();
+    final ok = await _connect.join(
+      code: code,
+      name: await _connectName(),
+      mode: ConnectMode.vocal,
+    );
+    notifyListeners();
+    await _speakResponse(
+      ok ? 'Joined. ${_connectIntro()}' : (_connect.error ?? 'Could not join that room.'),
+    );
+  }
+
+  Future<void> _readRecentMessages() async {
+    final recent = _connect.messages
+        .where((m) => !m.system && m.memberId != _connect.memberId)
+        .toList();
+    if (recent.isEmpty) {
+      await _speakResponse('No messages from the others yet.');
+      return;
+    }
+    final last = recent.length > 3 ? recent.sublist(recent.length - 3) : recent;
+    await _speakResponse(last.map((m) => '${m.name} said: ${m.text}.').join(' '));
+  }
+
+  /// Speech heard in the Connect section. Returns false to let the normal
+  /// command handling run (back, home, emergency, pause).
+  Future<bool> _handleConnectSpeech(
+    String raw,
+    String text,
+    String intent,
+  ) async {
+    final words = text.split(' ').length;
+    const passThrough = {
+      'pause listening',
+      'resume listening',
+      'emergency',
+      'back',
+      'home',
+    };
+    if (passThrough.contains(intent) && words <= 3) return false;
+    bool has(List<String> phrases) =>
+        phrases.any((p) => CommandService.hasPhrase(text, p));
+    // "open learn", "go to play"... still move to another section.
+    if (intent != 'connect' &&
+        _sectionIntents.contains(intent) &&
+        words <= 4 &&
+        (words == 1 || has(['open', 'go to', 'take me to', 'switch to']))) {
+      return false;
+    }
+
+    if (words <= 6) {
+      if (has(['create room', 'create a room', 'new room', 'make a room', 'start a room'])) {
+        await _connectCreate();
+        return true;
+      }
+      final digits = CommandService.extractDigits(text);
+      final joinWords = has(['join room', 'join the room', 'join code', 'room code is']);
+      if (joinWords || (has(['join']) && digits.length >= 4) ||
+          (!_connect.inRoom && digits.length == 4 && words <= 4)) {
+        if (digits.length >= 4) {
+          await _connectJoin(digits.take(4).join());
+        } else {
+          await _speakResponse(
+            'Say join room, followed by the four digit code. For example, join room 4 8 2 1.',
+          );
+        }
+        return true;
+      }
+      if (has(['leave room', 'leave the room', 'exit room', 'close room'])) {
+        await connectLeaveRoom();
+        return true;
+      }
+      if (has(['who is here', 'who is in the room', 'who is there', 'who joined'])) {
+        await _speakResponse(_connectIntro());
+        return true;
+      }
+      if (_connect.inRoom &&
+          has(['room code', 'what is the code', 'tell me the code', 'say the code'])) {
+        await _speakResponse('The room code is ${_spokenCode()}.');
+        return true;
+      }
+      if (has(['read messages', 'read message', 'read last message', 'new messages', 'any messages']) ||
+          (intent == 'repeat' && words <= 3)) {
+        await _readRecentMessages();
+        return true;
+      }
+      if (intent == 'help' && words <= 3) {
+        await _announceSectionOptions(VocalSection.connect);
+        return true;
+      }
+    }
+    if (!_connect.inRoom) {
+      await _speakResponse(
+        'You are not in a room yet. Say create room, or say join room followed by the four digit code.',
+      );
+      return true;
+    }
+    final ok = await _connect.send(raw.trim());
+    await _speakResponse(ok ? 'Sent.' : 'The message could not be sent. Please try again.');
+    return true;
+  }
+
+  /// Messages from the other person are read aloud (after anything the app is
+  /// already saying).
+  void _onConnectIncoming(ConnectMessage m) {
+    if (!_active || _connect.myMode != ConnectMode.vocal) return;
+    final line = m.system
+        ? '${m.text}.'
+        : _currentSection == VocalSection.connect
+        ? '${m.name} says: ${m.text}'
+        : 'Message from ${m.name}: ${m.text}';
+    _connectQueue.add(line);
+    notifyListeners();
+    _scheduleConnectFlush(Duration.zero);
+  }
+
+  void _scheduleConnectFlush(Duration delay) {
+    _connectFlushTimer?.cancel();
+    _connectFlushTimer = Timer(delay, () => unawaited(_flushConnectQueue()));
+  }
+
+  Future<void> _flushConnectQueue() async {
+    if (_connectQueue.isEmpty || !_active) return;
+    if (_busy || _speaking) {
+      _scheduleConnectFlush(const Duration(milliseconds: 700));
+      return;
+    }
+    final text = _connectQueue.join(' ');
+    _connectQueue.clear();
+    await _speakResponse(text);
+  }
+
+  // ---------------------------------------------------------------------------
   // Speech input
   // ---------------------------------------------------------------------------
 
@@ -842,6 +1071,7 @@ class VocalController extends ChangeNotifier {
   }
 
   static const Set<String> _sectionIntents = {
+    'connect',
     'learn',
     'communicate',
     'play',
@@ -866,6 +1096,12 @@ class VocalController extends ChangeNotifier {
     final wordCount = text.split(' ').length;
     final shortCommand = wordCount <= 4;
     VoiceLog.command('intent=$intent', detail: text);
+
+    // 0. Connect room: what you say is sent to the other person.
+    if (_currentSection == VocalSection.connect &&
+        await _handleConnectSpeech(rawInput, text, intent)) {
+      return;
+    }
 
     // 1. Controls that work everywhere.
     switch (intent) {
@@ -1014,6 +1250,9 @@ class VocalController extends ChangeNotifier {
       case 'learn':
         await startLearning();
         return;
+      case 'connect':
+        await openConnect();
+        return;
       case 'communicate':
         await _activateNeurobotConversation();
         return;
@@ -1150,7 +1389,7 @@ class VocalController extends ChangeNotifier {
     final message = switch (section) {
       VocalSection.home =>
         full
-            ? 'You can say Learn, Communicate, Play, Control, Community, or navigate to a place. '
+            ? 'You can say Learn, Communicate, Play, Control, Community, Connect, or navigate to a place. '
                   'Say Hello NeuroBot to chat. Say back, home, repeat, emergency, or pause listening at any time.'
             : 'Vocal home. Say Learn, Communicate, Play, Control, or Community. Say help for more.',
       VocalSection.learn =>
@@ -1165,6 +1404,7 @@ class VocalController extends ChangeNotifier {
       VocalSection.community => 'Community. ${_roomSummary()}',
       VocalSection.navigation =>
         'Navigation. Say navigate to, followed by a place. Say repeat, or stop navigation.',
+      VocalSection.connect => _connectIntro(),
     };
     await _speakResponse(message);
   }
@@ -1184,6 +1424,10 @@ class VocalController extends ChangeNotifier {
       VocalSection.control => 'Say, for example, turn off the light.',
       VocalSection.community => 'Say join, followed by a room name.',
       VocalSection.navigation => 'Say navigate to, followed by a place.',
+      VocalSection.connect =>
+        _connect.inRoom
+            ? 'Speak your message to send it. Say read messages, or say back.'
+            : 'Say create room, or say join room followed by the four digit code.',
     };
   }
 
@@ -1279,6 +1523,8 @@ class VocalController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _connectSub?.cancel();
+    _connectFlushTimer?.cancel();
     _voiceService.problem.removeListener(_onVoiceProblem);
     _cancelSilenceTimer();
     _voiceService.stopListening();

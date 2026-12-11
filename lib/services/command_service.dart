@@ -117,6 +117,17 @@ class CommandService {
       return 'back';
     }
     if (_hasAny(text, [
+      'connect',
+      'connect mode',
+      'talk to friend',
+      'talk to a friend',
+      'talk to my friend',
+      'friend chat',
+      'talk to someone',
+    ])) {
+      return 'connect';
+    }
+    if (_hasAny(text, [
       'learn',
       'learning',
       'lesson',

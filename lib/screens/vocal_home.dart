@@ -145,6 +145,20 @@ class _VocalHomeScreenState extends State<VocalHomeScreen> with RouteAware {
                       subtitle: 'Voice Rooms & Chat',
                       onTap: () => _goToSection(4),
                     ),
+                    FeatureCard(
+                      gradientColors: const [
+                        Color(0xFF0F172A),
+                        Color(0xFF334155),
+                      ],
+                      icon: Icons.connect_without_contact_rounded,
+                      title: 'Connect',
+                      subtitle: 'Talk with Eye & Deaf mode users',
+                      onTap: () =>
+                          context.read<VoiceNavigationService>().goToSection(
+                            VoiceNavigationService.connect,
+                            navigator: Navigator.of(context),
+                          ),
+                    ),
                   ],
                 ),
               ),

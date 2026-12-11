@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'controllers/neurobot_controller.dart';
+import 'connect/connect_service.dart';
 import 'controllers/vocal_controller.dart';
 import 'screens/community_screen.dart';
 import 'screens/communicate_screen.dart';
@@ -10,6 +11,7 @@ import 'screens/control_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/learn_screen.dart';
 import 'screens/navigation_screen.dart';
+import 'screens/vocal_connect_screen.dart';
 import 'screens/play_screen.dart';
 import 'screens/vocal_home.dart';
 import 'services/ai_service.dart';
@@ -42,6 +44,7 @@ class NeuroLinkApp extends StatelessWidget {
         Provider<VoiceNavigationService>(
           create: (_) => VoiceNavigationService(),
         ),
+        ChangeNotifierProvider<ConnectService>(create: (_) => ConnectService()),
         ChangeNotifierProvider<NeurobotController>(
           create: (context) => NeurobotController(
             aiService: context.read<AiService>(),
@@ -55,6 +58,7 @@ class NeuroLinkApp extends StatelessWidget {
             navigationService: context.read<NavigationService>(),
             neurobotController: context.read<NeurobotController>(),
             voiceNavigation: context.read<VoiceNavigationService>(),
+            connectService: context.read<ConnectService>(),
           ),
         ),
       ],
@@ -96,6 +100,8 @@ class NeuroLinkApp extends StatelessWidget {
                   const CommunityScreen(),
               VoiceNavigationService.navigation: (context) =>
                   const NavigationScreen(),
+              VoiceNavigationService.connect: (context) =>
+                  const VocalConnectScreen(),
             },
           );
         },

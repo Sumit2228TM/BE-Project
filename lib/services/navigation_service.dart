@@ -242,6 +242,7 @@ class VoiceNavigationService {
   static const String control = '/vocal/control';
   static const String community = '/vocal/community';
   static const String navigation = '/vocal/navigation';
+  static const String connect = '/vocal/connect';
 
   /// The five sections reachable from the Vocal bottom bar, in bar order.
   static const List<String> sections = [

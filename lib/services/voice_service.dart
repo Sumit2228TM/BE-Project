@@ -6,6 +6,7 @@ import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
 import 'voice_log.dart';
+import 'web_speech.dart';
 
 typedef VoiceTextCallback = void Function(String text, bool isFinal);
 
@@ -21,6 +22,16 @@ class VoiceService {
   VoiceService();
 
   final SpeechToText _speech = SpeechToText();
+
+  /// On the web the browser's own speech recognition is used directly
+  /// (web/speech.js): it gives real final results and a real "is running"
+  /// state. Null on Android/iOS, or if the browser cannot do it — then the
+  /// speech_to_text plugin is used as before.
+  final WebSpeechEngine? _web = kIsWeb ? WebSpeechEngine.create() : null;
+  bool _webRunning = false;
+  int _deliveredUtt = -1;
+  int _pendingUtt = -1;
+  static const Duration _webSettleDelay = Duration(milliseconds: 1600);
 
   VoiceTextCallback? _onText;
 
@@ -58,13 +69,22 @@ class VoiceService {
   /// unsupported browser). Null when everything is fine.
   final ValueNotifier<String?> problem = ValueNotifier<String?>(null);
 
-  bool get isListening => _speech.isListening;
+  bool get isListening => _web != null ? _webRunning : _speech.isListening;
   bool get isInitialized => _initialized;
   bool get isPaused => _paused;
-  Future<bool> get hasPermission => _speech.hasPermission;
+  Future<bool> get hasPermission =>
+      _web != null ? Future<bool>.value(true) : _speech.hasPermission;
 
   Future<bool> initialize() async {
     if (_initialized) return true;
+    final web = _web;
+    if (web != null) {
+      web.onEvent = _handleWebEvent;
+      _initialized = true;
+      problem.value = null;
+      VoiceLog.listener('initialize done (browser speech)', detail: null);
+      return true;
+    }
     try {
       _initialized = await _speech.initialize(
         onStatus: _handleStatus,
@@ -131,6 +151,13 @@ class VoiceService {
     _settleTimer?.cancel();
     _pending = '';
     listening.value = false;
+    final web = _web;
+    if (web != null) {
+      web.stop();
+      _webRunning = false;
+      _lastStop = DateTime.now();
+      return;
+    }
     if (_speech.isListening || _starting) {
       _lastStop = DateTime.now();
       try {
@@ -160,6 +187,14 @@ class VoiceService {
 
   Future<void> _start() async {
     if (!_initialized || _paused || !_wanted) return;
+    final web = _web;
+    if (web != null) {
+      _consumed = '';
+      _pending = '';
+      VoiceLog.listener('listen start (browser)', detail: null);
+      web.start(''); // language: saved choice or en-IN (see web/speech.js)
+      return;
+    }
     if (_starting) return;
     if (_speech.isListening) {
       listening.value = true;
@@ -193,6 +228,96 @@ class VoiceService {
       _scheduleStart(const Duration(milliseconds: 400));
     } finally {
       _starting = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Browser speech (web/speech.js)
+  // ---------------------------------------------------------------------------
+
+  void _handleWebEvent(Map<String, dynamic> e) {
+    switch (e['type']) {
+      case 'start':
+        _webRunning = true;
+        if (_wanted && !_paused) {
+          listening.value = true;
+          if (problem.value != null) problem.value = null;
+        }
+        VoiceLog.listener('browser recogniser started', detail: null);
+      case 'sound':
+        VoiceLog.listener('sound detected', detail: null);
+      case 'result':
+        if (!_wanted || _paused) return;
+        final text = '${e['text'] ?? ''}'.trim();
+        final utt = (e['utt'] as num?)?.toInt() ?? 0;
+        if (text.isEmpty || utt <= _deliveredUtt) return;
+        _hardErrors = 0;
+        if (e['final'] == true) {
+          _deliverWeb(text, utt);
+        } else {
+          _pending = text;
+          _pendingUtt = utt;
+          VoiceLog.speech('partial', detail: text);
+          _onText?.call(text, false);
+          _settleTimer?.cancel();
+          // Fallback if the browser is slow to mark the phrase as final.
+          _settleTimer = Timer(
+            _webSettleDelay,
+            () => _deliverWeb(_pending, _pendingUtt),
+          );
+        }
+      case 'end':
+        _webRunning = false;
+        listening.value = false;
+        _lastStop = DateTime.now();
+        // The browser ended the session by itself: what was heard is final.
+        if (_pending.isNotEmpty) _deliverWeb(_pending, _pendingUtt);
+      case 'error':
+        _handleWebError('${e['error'] ?? ''}');
+    }
+  }
+
+  void _deliverWeb(String text, int utt) {
+    _settleTimer?.cancel();
+    _pending = '';
+    final phrase = text.trim();
+    if (phrase.isEmpty || utt <= _deliveredUtt || !_wanted || _paused) return;
+    _deliveredUtt = utt;
+    VoiceLog.speech('FINAL', detail: phrase);
+    _onText?.call(phrase, true);
+  }
+
+  void _handleWebError(String error) {
+    VoiceLog.error('speech error (browser)', error: error);
+    switch (error) {
+      case 'not-allowed':
+      case 'service-not-allowed':
+        _wanted = false;
+        listening.value = false;
+        problem.value =
+            'The microphone is blocked. Click the lock or microphone icon in the address bar, '
+            'allow the microphone, then tap the mic button.';
+      case 'insecure-context':
+        _wanted = false;
+        listening.value = false;
+        problem.value =
+            'Voice input needs a secure link. Open NeuroLink with an https:// link, '
+            'or with localhost on this laptop.';
+      case 'audio-capture':
+        _hardErrors++;
+        problem.value =
+            'No microphone was found, or another app is using it. Check the microphone, then tap the mic button.';
+      case 'network':
+        _hardErrors++;
+        problem.value =
+            'Voice recognition needs an internet connection. Retrying…';
+      case 'unsupported':
+        _wanted = false;
+        problem.value =
+            'Voice input is not available in this browser. Please use Google Chrome or Microsoft Edge.';
+      default:
+        // no-speech / aborted: normal while listening continuously.
+        break;
     }
   }
 

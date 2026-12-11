@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../connect/connect_screen.dart';
 import '../deaf_mode/deaf_mode_home.dart';
 import '../services/command_service.dart';
 import '../services/navigation_service.dart';
@@ -39,7 +40,10 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
 
   static const _welcome =
       'Welcome to NeuroLink. Say one for Vocal Mode, two for EyeUnlock Mode, '
-      'or three for Deaf Mode.';
+      'three for Deaf Mode, or four to Connect with someone.';
+
+  /// An invite link (…/?room=4821) opens the Connect lobby once per app load.
+  static bool _inviteHandled = false;
 
   @override
   void initState() {
@@ -48,6 +52,7 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
     _tts = context.read<TtsService>();
     _voiceNav = context.read<VoiceNavigationService>();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_openInviteLink()) return;
       if (_voiceArmed) _greetAndListen();
     });
   }
@@ -82,9 +87,19 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
     // Give the closing mode a moment to release the mic first.
     Future<void>.delayed(const Duration(milliseconds: 500), () {
       if (mounted && _visible && _voiceArmed) {
-        _greetAndListen(message: 'NeuroLink home. Say one, two, or three.');
+        _greetAndListen(message: 'NeuroLink home. Say one, two, three, or four.');
       }
     });
+  }
+
+  /// Opens the Connect lobby when the app was started from an invite link.
+  bool _openInviteLink() {
+    if (_inviteHandled || !kIsWeb) return false;
+    _inviteHandled = true;
+    final code = Uri.base.queryParameters['room'];
+    if (code == null || !RegExp(r'^\d{4}$').hasMatch(code)) return false;
+    _openConnect(code: code);
+    return true;
   }
 
   void _armVoiceFromGesture() {
@@ -92,7 +107,7 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
       // After a microphone problem (e.g. permission just granted), any tap
       // on the home screen tries again.
       if (_voice.problem.value != null) {
-        _greetAndListen(message: 'Say one, two, or three.');
+        _greetAndListen(message: 'Say one, two, three, or four.');
       }
       return;
     }
@@ -146,6 +161,8 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
       _openEyeUnlock();
     } else if (isFinal && says(['three', '3', 'tree', 'deaf', 'deaf mode'])) {
       _openDeaf();
+    } else if (isFinal && says(['four', '4', 'connect', 'connect mode'])) {
+      _openConnect();
     }
   }
 
@@ -169,6 +186,16 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
     Navigator.of(
       context,
     ).push(MaterialPageRoute<void>(builder: (_) => const DeafModeHome()));
+  }
+
+  void _openConnect({String? code}) {
+    if (_navigating) return;
+    _navigating = true;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ConnectScreen(initialCode: code),
+      ),
+    );
   }
 
   @override
@@ -250,6 +277,22 @@ class _HomeScreenState extends State<HomeScreen> with RouteAware {
                         trailingColor: const Color(0xFFEA580C),
                         cardTint: const Color(0xFFFFF7ED),
                         onTap: _openDeaf,
+                      ),
+                      const SizedBox(height: 18),
+                      _ModeCard(
+                        number: '4',
+                        numberGradient: const [
+                          Color(0xFF334155),
+                          Color(0xFF0F172A),
+                        ],
+                        title: 'Connect',
+                        titleColor: const Color(0xFF0F172A),
+                        description:
+                            'Talk across modes with someone on another device',
+                        trailingIcon: Icons.connect_without_contact_rounded,
+                        trailingColor: const Color(0xFF334155),
+                        cardTint: const Color(0xFFF1F5F9),
+                        onTap: _openConnect,
                       ),
                     ],
                   ),
@@ -345,8 +388,8 @@ class _BrandHeader extends StatelessWidget {
                 icon = Icons.touch_app_outlined;
               } else {
                 hint = on
-                    ? 'Listening — say ONE, TWO, or THREE'
-                    : 'Say ONE, TWO, or THREE for voice control';
+                    ? 'Listening — say ONE, TWO, THREE or FOUR'
+                    : 'Say ONE, TWO, THREE or FOUR for voice control';
                 color = on ? const Color(0xFF15803D) : Colors.grey.shade600;
                 icon = on ? Icons.mic : Icons.mic_none;
               }
