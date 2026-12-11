@@ -7,12 +7,13 @@
 // lib/eye_tracking/gaze_engine.dart), "b" the scores listed in BLENDSHAPES.
 // All gaze maths happens in Dart so web and Android behave the same.
 //
+// This is a classic script (not a module) so startFaceMesh exists as soon as
+// the page loads: the camera permission prompt must not wait for the
+// MediaPipe download. MediaPipe itself is loaded with a dynamic import.
 // The version is pinned so the JS bundle and WASM files always match.
-import {
-  FaceLandmarker,
-  FilesetResolver,
-} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
-
+(function () {
+const BUNDLE_URL =
+  'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
 const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm';
 const MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
@@ -38,10 +39,12 @@ let videoElement = null;
 let stream = null;
 let rafId = 0;
 let running = false;
+let session = 0; // bumps on every start/stop; stale starts give up
 let lastVideoTime = -1;
 let lastNoFaceSent = 0;
 
 async function createLandmarker() {
+  const { FaceLandmarker, FilesetResolver } = await import(BUNDLE_URL);
   const vision = await FilesetResolver.forVisionTasks(WASM_URL);
   const options = (delegate) => ({
     baseOptions: { modelAssetPath: MODEL_URL, delegate },
@@ -60,27 +63,85 @@ async function createLandmarker() {
   }
 }
 
+/** Error with a short code the Dart side turns into a clear message. */
+function fail(code, detail) {
+  const e = new Error(code + (detail ? ': ' + detail : ''));
+  e.name = code;
+  return e;
+}
+
+async function cameraPermissionState() {
+  try {
+    const st = await navigator.permissions.query({ name: 'camera' });
+    return st.state; // granted | denied | prompt
+  } catch (_) {
+    return 'unknown';
+  }
+}
+
 async function setupFaceMesh() {
   if (running) return;
   running = true;
+  const mine = ++session;
+  const stale = () => mine !== session;
+  let own = null; // this attempt's camera stream
+  const release = () => {
+    if (own) own.getTracks().forEach((t) => t.stop());
+    if (stream === own) stream = null;
+    own = null;
+  };
   try {
-    // Ask for the camera first so the permission prompt appears right away,
-    // while the model downloads in parallel.
-    if (!landmarkerPromise) landmarkerPromise = createLandmarker();
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: 'user',
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 30 },
-      },
-      audio: false,
-    });
-    faceLandmarker = await landmarkerPromise;
-    if (!running) {
-      // stopFaceMesh() was called while we were waiting.
-      stream.getTracks().forEach((t) => t.stop());
-      stream = null;
+    // Camera access only exists on https:// pages and on localhost.
+    if (!window.isSecureContext || !navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia) {
+      throw fail('InsecureContext', location.origin);
+    }
+    // Start the model download, but ask for the camera first so the
+    // permission prompt appears right away.
+    if (!landmarkerPromise) {
+      landmarkerPromise = createLandmarker();
+      landmarkerPromise.catch(() => {}); // handled below
+    }
+    try {
+      own = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 30 },
+        },
+        audio: false,
+      });
+    } catch (e) {
+      const name = (e && e.name) || '';
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        // "denied" means the browser remembered an earlier Block and will
+        // not ask again until the site setting is changed.
+        const state = await cameraPermissionState();
+        throw fail(state === 'denied' ? 'CameraBlocked' : 'CameraDismissed');
+      }
+      if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+        throw fail('NoCamera');
+      }
+      if (name === 'NotReadableError' || name === 'AbortError') {
+        throw fail('CameraBusy');
+      }
+      throw e;
+    }
+    if (stale()) {
+      // stopFaceMesh() was called while the prompt was open.
+      release();
+      return;
+    }
+    stream = own;
+    try {
+      faceLandmarker = await landmarkerPromise;
+    } catch (e) {
+      landmarkerPromise = null;
+      throw fail('ModelLoadFailed', String(e));
+    }
+    if (stale()) {
+      release();
       return;
     }
 
@@ -93,12 +154,8 @@ async function setupFaceMesh() {
     lastVideoTime = -1;
     predictWebcam();
   } catch (e) {
-    running = false;
-    if (stream) {
-      stream.getTracks().forEach((t) => t.stop());
-      stream = null;
-    }
-    if (!faceLandmarker) landmarkerPromise = null;
+    release();
+    if (!stale()) running = false;
     throw e;
   }
 }
@@ -142,6 +199,7 @@ function predictWebcam() {
 }
 
 function stopFaceMesh() {
+  session++;
   running = false;
   if (rafId) cancelAnimationFrame(rafId);
   rafId = 0;
@@ -157,3 +215,4 @@ function stopFaceMesh() {
 
 window.startFaceMesh = setupFaceMesh;
 window.stopFaceMesh = stopFaceMesh;
+})();

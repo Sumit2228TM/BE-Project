@@ -261,8 +261,9 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
     if (!mounted) return;
     setState(() {
       _cameraError = false;
-      _cameraStatus = 'Starting camera...';
+      _cameraStatus = 'Starting camera… allow it if the browser asks.';
     });
+    stopFaceMeshNative();
     startFaceMeshNative(_onFrame, onError: _onCameraError);
   }
 
@@ -1172,16 +1173,27 @@ class _EyeUnlockScreenState extends State<EyeUnlockScreen>
             ),
             const SizedBox(width: 12),
             Expanded(
-              child: _target(
-                label: 'Start calibration',
-                onActivate: _startCalibration,
-                child: _largeButton(
-                  label: 'Start Calibration',
-                  color: _accent,
-                  textColor: Colors.black,
-                  onTap: _startCalibration,
-                ),
-              ),
+              child: _cameraError
+                  ? _target(
+                      label: 'Allow camera',
+                      onActivate: () => unawaited(_initCamera()),
+                      child: _largeButton(
+                        label: 'Allow camera',
+                        color: _accent,
+                        textColor: Colors.black,
+                        onTap: () => unawaited(_initCamera()),
+                      ),
+                    )
+                  : _target(
+                      label: 'Start calibration',
+                      onActivate: _startCalibration,
+                      child: _largeButton(
+                        label: 'Start Calibration',
+                        color: _accent,
+                        textColor: Colors.black,
+                        onTap: _startCalibration,
+                      ),
+                    ),
             ),
           ],
         ),
